@@ -130,7 +130,7 @@ class MainActivity : Activity() {
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
         frame.addView(nav, LinearLayout.LayoutParams(-1, dp(62)).apply {
-            setMargins(dp(19), dp(3), dp(19), dp(9))
+            setMargins(dp(19), dp(3), dp(19), dp(2))
         })
         val icons = arrayOf("⌖", "◷", "♧")
         navButtons = listOf("Trip", "History", "Alerts").mapIndexed { index, title ->
@@ -145,6 +145,13 @@ class MainActivity : Activity() {
                 nav.addView(this, LinearLayout.LayoutParams(0, -1, 1f))
             }
         }
+        frame.addView(TextView(this).apply {
+            text = "A Project by NaRa"
+            gravity = Gravity.CENTER
+            textSize = 12f
+            setTextColor(subtle)
+            setPadding(dp(19), 0, dp(19), dp(7))
+        }, LinearLayout.LayoutParams(-1, -2))
         setContentView(stage)
         palette.applyBars(this, frame)
 
@@ -163,6 +170,10 @@ class MainActivity : Activity() {
             stopService(Intent(this, TripService::class.java))
             waitingStart = false
             error(null)
+        }.also {
+            it.backgroundTintList = null
+            it.background = glass(15, 0xFFB42332.toInt(), 0xFF991B28.toInt())
+            it.setTextColor(0xFFFFFFFF.toInt())
         }
 
         val card = card(root)
@@ -422,9 +433,10 @@ class MainActivity : Activity() {
                 }
             }
             button(historyList, "Clear history", false) {
-                AlertDialog.Builder(this).setTitle("Clear recent destinations?")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Clear") { _, _ -> RecentStops.clear(this); refreshHistory() }.show()
+                palette.confirmClear(this, "Clear recent destinations?") {
+                    RecentStops.clear(this)
+                    refreshHistory()
+                }
             }
         }
     }
@@ -451,9 +463,10 @@ class MainActivity : Activity() {
             label(panel, item.detail, 14, subtle, false)
         }
         if (recent.isNotEmpty()) button(alertList, "Clear alerts", false) {
-            AlertDialog.Builder(this).setTitle("Clear recent alerts?")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Clear") { _, _ -> RecentAlerts.clear(this); refreshAlerts(true) }.show()
+            palette.confirmClear(this, "Clear recent alerts?") {
+                RecentAlerts.clear(this)
+                refreshAlerts(true)
+            }
         }
     }
 

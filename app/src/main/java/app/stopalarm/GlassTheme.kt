@@ -1,14 +1,19 @@
 package app.stopalarm
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.View
 import android.view.WindowInsetsController
 import android.widget.ImageButton
@@ -34,6 +39,33 @@ internal class GlassTheme private constructor(val light: Boolean) {
             cornerRadius = dpRadius.toFloat()
             setStroke(stroke, color(0x3EDBEAFE, 0xAFFFFFFF))
         }
+
+    fun confirmClear(activity: Activity, title: String, onClear: () -> Unit) {
+        fun dp(value: Int) = (value * activity.resources.displayMetrics.density + .5f).toInt()
+        val themedTitle = SpannableString(title).apply {
+            setSpan(ForegroundColorSpan(this@GlassTheme.text), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle(themedTitle)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Clear") { _, _ -> onClear() }
+            .create()
+        dialog.window?.setBackgroundDrawable(
+            InsetDrawable(
+                glass(dp(28), dp(1), color(0xFF2A4056, 0xFFFFFEFA), color(0xFF17263B, 0xFFE1EEF7)),
+                dp(8)
+            )
+        )
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
+            isAllCaps = false
+            setTextColor(this@GlassTheme.accent)
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            isAllCaps = false
+            setTextColor(this@GlassTheme.error)
+        }
+    }
 
     fun applyNative(activity: Activity) {
         activity.setTheme(if (light) android.R.style.Theme_Material_Light_NoActionBar else android.R.style.Theme_Material_NoActionBar)

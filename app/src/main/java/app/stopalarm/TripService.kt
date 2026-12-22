@@ -144,6 +144,7 @@ class TripService : Service(), LocationListener {
         val historyName = intent?.getStringExtra("historyLabel")?.take(200)?.ifBlank { name } ?: name
         began = SystemClock.elapsedRealtime()
         val starting = "Finding your GPS location."
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) { finishTrip("Could not start location tracking. Check precise location permission and GPS, then retry."); return START_NOT_STICKY }
         try {
             if (recovering) alarm.restore(savedNumbers("sent"), savedNumbers("pending")) else saveTrip(lat, lon, startLat, startLon, name, historyName, distances)
             if (Build.VERSION.SDK_INT >= 29) {
@@ -156,6 +157,7 @@ class TripService : Service(), LocationListener {
             RecentStops.remember(this, Destination(historyName, target))
         } catch (e: RuntimeException) {
             finishTrip("Could not start location tracking. Check precise location permission and GPS, then retry.")
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
