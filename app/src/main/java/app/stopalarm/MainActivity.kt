@@ -9,15 +9,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.location.LocationManager
 import android.os.*
 import android.provider.Settings
 import android.text.InputType
-import android.text.Editable
-import android.text.TextWatcher
-import java.util.concurrent.Future
-import kotlin.math.roundToInt
 import android.view.*
 import android.widget.*
 
@@ -35,15 +30,8 @@ class MainActivity : Activity() {
     private lateinit var pages: List<ScrollView>
     private lateinit var historyList: LinearLayout
     private lateinit var alertList: LinearLayout
-    private lateinit var weatherTitle: TextView
-    private lateinit var weatherLine: TextView
-    private lateinit var weatherArt: GlassWeatherArt
     private var tab = 0
     private var alertHead = Long.MIN_VALUE
-    private var weatherVersion = 0
-    private var weatherJob: Future<*>? = null
-    private var weatherPoint: TripLogic.Point? = null
-    private var queuedWeather: Runnable? = null
     private lateinit var livePanel: LinearLayout
     private lateinit var silence: Button
     private var selected: Destination? = null
@@ -54,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var distanceText: TextView
     private lateinit var errorText: TextView
+    private lateinit var readinessText: TextView
     private val radii = intArrayOf(300,500,1000,1500,2000,3000)
     private val handler = Handler(Looper.getMainLooper())
     private var nextAfterNotification = 0
@@ -75,14 +64,6 @@ class MainActivity : Activity() {
         TripNotice.setup(this)
         val stage = FrameLayout(this)
         stage.background = palette.backdrop()
-        val amber = View(this).apply { background = glow(palette.color(0x75BC754C, 0x66F1BE82), 310) }
-        val teal = View(this).apply { background = glow(palette.color(0x656CAFC3, 0x8560BCCA), 310) }
-        stage.addView(amber, FrameLayout.LayoutParams(dp(620), dp(620), Gravity.TOP or Gravity.LEFT).apply {
-            leftMargin = -dp(340); topMargin = -dp(330)
-        })
-        stage.addView(teal, FrameLayout.LayoutParams(dp(620), dp(620), Gravity.BOTTOM or Gravity.RIGHT).apply {
-            rightMargin = -dp(270); bottomMargin = -dp(290)
-        })
         val frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         stage.addView(frame, FrameLayout.LayoutParams(-1, -1))
         if (Build.VERSION.SDK_INT >= 30) {
@@ -95,26 +76,39 @@ class MainActivity : Activity() {
         } else frame.fitsSystemWindows = true
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(19), dp(6), dp(19), 0)
+            setPadding(dp(20), dp(8), dp(20), dp(8))
         }
         frame.addView(header, LinearLayout.LayoutParams(-1, -2))
-        header.addView(TextView(this).apply {
-            text = "STOP ALARM  /  TRIP ASSISTANT"
-            textSize = 11f
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        brand.addView(TextView(this).apply {
+            text = "STOP ALARM"
+            textSize = 18f
+            setTextColor(this@MainActivity.text)
+            setTypeface(null, Typeface.BOLD)
+            letterSpacing = .05f
+        })
+        brand.addView(TextView(this).apply {
+            text = "YOUR TRIP COMPANION"
+            textSize = 9f
             setTextColor(green)
             setTypeface(null, Typeface.BOLD)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+            letterSpacing = .08f
+        })
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         val themeSwitch = palette.switchButton(this, ::dp) {
             GlassTheme.save(this, !palette.light)
             recreate()
         }
-        header.addView(themeSwitch, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(themeSwitch, LinearLayout.LayoutParams(dp(88), dp(48)))
         val panes = FrameLayout(this)
         frame.addView(panes, LinearLayout.LayoutParams(-1, 0, 1f))
         val content = (0..2).map {
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(19), dp(5), dp(19), dp(12))
+                setPadding(dp(18), dp(4), dp(18), dp(12))
             }
         }
         pages = content.map { page ->
@@ -126,16 +120,15 @@ class MainActivity : Activity() {
             }
         }
         val nav = LinearLayout(this).apply {
-            background = glass(32, palette.color(0x804B5F77, 0xF1FFFFFF), palette.color(0xE62A3549, 0xECD2E6F0))
+            background = palette.panel(dp(23), dp(1))
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
-        frame.addView(nav, LinearLayout.LayoutParams(-1, dp(62)).apply {
-            setMargins(dp(19), dp(3), dp(19), dp(2))
+        frame.addView(nav, LinearLayout.LayoutParams(-1, dp(58)).apply {
+            setMargins(dp(18), dp(3), dp(18), dp(3))
         })
-        val icons = arrayOf("⌖", "◷", "♧")
         navButtons = listOf("Trip", "History", "Alerts").mapIndexed { index, title ->
             TextView(this).apply {
-                text = icons[index] + "  " + title
+                text = title
                 gravity = Gravity.CENTER
                 textSize = 14f
                 contentDescription = title
@@ -156,18 +149,16 @@ class MainActivity : Activity() {
         palette.applyBars(this, frame)
 
         val root = content[0]
-        label(root, "Ride easy.", 36, text, true, 3)
-        label(root, "Pick your stop. We’ll wake you when it’s close.", 14, subtle, false, 14)
-        makeWeatherCard(root)
+        makeGreeting(root)
         livePanel = card(root)
-        label(livePanel, "Trip status", 16, text, true, 4)
-        distanceText = label(livePanel, "", 26, green, true, 2)
+        label(livePanel, "LIVE TRIP", 11, green, true, 6)
+        distanceText = label(livePanel, "", 29, text, true, 4)
         statusText = label(livePanel, "", 14, subtle, false, 5)
         silence = button(livePanel, "Silence alarm", true) {
             if (TripService.status.ringing) startService(Intent(this, TripService::class.java).setAction(TripService.ACTION_SILENCE))
         }
         stop = button(livePanel, "Stop tracking", false) {
-            stopService(Intent(this, TripService::class.java))
+            startService(Intent(this, TripService::class.java).setAction(TripService.ACTION_END))
             waitingStart = false
             error(null)
         }.also {
@@ -177,8 +168,8 @@ class MainActivity : Activity() {
         }
 
         val card = card(root)
-        label(card, "Trip setup", 21, text, true, 7)
-        label(card, "Destination", 15, text, true)
+        label(card, "Plan your trip", 23, text, true, 10)
+        label(card, "Destination", 14, text, true, 5)
         dest = field(card, "Town, stop name or coordinates")
         val methods = LinearLayout(this)
         card.addView(methods)
@@ -188,10 +179,11 @@ class MainActivity : Activity() {
         mapButton = actionButton("Pick on map", false) { openMap() }.also {
             methods.addView(it, LinearLayout.LayoutParams(0, dp(49), 1f))
         }
-        label(card, "Choose a search result or paste latitude and longitude.", 13, subtle, false, 7)
-        label(card, "Stop name (optional)", 15, text, true)
+        label(card, "Search, pick a map pin or paste coordinates.", 12, subtle, false, 10)
+        label(card, "Stop name (optional)", 14, text, true, 5)
         stopName = field(card, "e.g. Main bus station")
-        label(card, "Alert distances (select one or more)", 15, text, true, 4)
+        label(card, "Wake me up before arrival", 16, text, true, 3)
+        label(card, "Choose one or more distances", 12, subtle, false, 6)
         val firstRow = LinearLayout(this)
         val secondRow = LinearLayout(this)
         card.addView(firstRow); card.addView(secondRow)
@@ -202,20 +194,36 @@ class MainActivity : Activity() {
                 it.setTextColor(text)
                 it.buttonTintList = ColorStateList.valueOf(green)
                 it.isChecked = meters == 1000 || meters == 300
+                it.setPadding(dp(5), 0, dp(3), 0)
+                fun updateChip() {
+                    val fill = if (it.isChecked) palette.activeSurface else palette.fieldSurface
+                    it.background = glass(13, fill, fill)
+                }
+                updateChip()
+                it.setOnCheckedChangeListener { _, _ -> updateChip() }
                 val row = if (index < 3) firstRow else secondRow
-                row.addView(it, LinearLayout.LayoutParams(0, dp(47), 1f))
+                row.addView(it, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(if (index % 3 == 2) 0 else 6); bottomMargin = dp(7) })
             }
         }
         begin = button(card,"Start trip",true) { startTrip(true) }
         errorText = label(card,"",14,palette.error,true)
         errorText.visibility = View.GONE
         val tools = card(root)
-        label(tools,"Before you ride",21,text,true)
-        label(tools,"Test with your screen locked on a short walk before relying on it. The alert uses straight-line distance; a nearby road may trigger it. Weak GPS, Android sound settings, or stopping the app can prevent alerts.",14,subtle,false,4)
+        label(tools,"Before you ride",18,text,true,5)
+        label(tools,"Test alerts with the phone locked and the screen off before relying on them.",13,subtle,false,8)
+        readinessText = label(tools,"",13,palette.error,true,6)
         button(tools,"Test alert",false) { testAlert(true) }
         button(tools,"Android alert settings",false) { openAlertSettings() }
         if (Build.VERSION.SDK_INT >= 34) button(tools,"Lock-screen alarm access",false) { openFullScreenSettings() }
-        label(root,"The map and weather need internet. GPS alarms still work offline.",13,subtle,false,5)
+        val power = getSystemService(PowerManager::class.java)
+        if (!power.isIgnoringBatteryOptimizations(packageName)) {
+            label(tools,"If alerts are delayed with the screen off, allow unrestricted battery usage in Android settings.",13,subtle,false,6)
+            button(tools,"Battery settings",false) {
+                try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                catch (_: RuntimeException) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName))) }
+            }
+        }
+        label(root,"Map and place search need internet. GPS alarms use straight-line distance and work offline.",12,subtle,false,5)
         historyList = content[1]
         alertList = content[2]
         if (savedInstanceState != null) {
@@ -236,18 +244,12 @@ class MainActivity : Activity() {
                 errorText.visibility = View.VISIBLE
             }
         }
-        dest.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { queueWeather() }
-            override fun afterTextChanged(s: Editable?) {}
-        })
         showTab(savedInstanceState?.getInt("tab", 0)?.coerceIn(0,2) ?: 0)
         savedInstanceState?.getIntArray("scroll")?.getOrNull(tab)?.let { y ->
             val currentPage = pages[tab]
             currentPage.post { currentPage.scrollTo(0, y) }
         }
         renderStatus()
-        queueWeather()
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -266,12 +268,24 @@ class MainActivity : Activity() {
         }
         out.putInt("permissionAction",nextAfterNotification); super.onSaveInstanceState(out)
     }
-    override fun onStart() { super.onStart(); handler.post(ticker) }
+    override fun onStart() { super.onStart(); handler.post(ticker); renderReadiness() }
     override fun onStop() { handler.removeCallbacks(ticker); super.onStop() }
     override fun onDestroy() {
-        weatherJob?.cancel(true)
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    private fun renderReadiness() {
+        val m = TripNotice.manager(this)
+        val warnings = mutableListOf<String>()
+        if (m.getNotificationChannel(TripNotice.ALERT)?.importance?.let { it < NotificationManager.IMPORTANCE_HIGH } != false) {
+            warnings.add("Set stop alerts to high importance for lock-screen wake-up.")
+        }
+        if (Build.VERSION.SDK_INT >= 34 && !m.canUseFullScreenIntent()) {
+            warnings.add("Enable lock-screen alarm access for full-screen alerts.")
+        }
+        readinessText.text = warnings.joinToString("\n")
+        readinessText.visibility = if (warnings.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun renderStatus() {
@@ -320,6 +334,11 @@ class MainActivity : Activity() {
         if (!getSystemService(LocationManager::class.java).isProviderEnabled(LocationManager.GPS_PROVIDER)) {
             error("Turn on Location in Android settings, then retry."); return
         }
+        val m = TripNotice.manager(this)
+        if (m.getNotificationChannel(TripNotice.ALERT)?.importance?.let { it < NotificationManager.IMPORTANCE_HIGH } != false ||
+            (Build.VERSION.SDK_INT >= 34 && !m.canUseFullScreenIntent())) {
+            Toast.makeText(this, "Check lock-screen alarm access and alert settings before sleeping.", Toast.LENGTH_LONG).show()
+        }
         val intent = Intent(this,TripService::class.java).putExtra("lat",target.lat).putExtra("lon",target.lon)
             .putExtra("name", stopName.text.toString().trim().ifBlank { found?.label ?: "Destination" })
             .putExtra("historyLabel", found?.label ?: stopName.text.toString().trim().ifBlank { query })
@@ -361,7 +380,6 @@ class MainActivity : Activity() {
     private fun choose(place: Destination) {
         selected = place
         dest.setText(place.label)
-        queueWeather()
         error(null)
     }
 
@@ -389,11 +407,12 @@ class MainActivity : Activity() {
                 error("No place found. Check your connection, try a more specific name, or paste coordinates.")
                 return
             }
-            AlertDialog.Builder(this).setTitle("Choose your destination")
+            val dialog = AlertDialog.Builder(this).setTitle("Choose your destination")
                 .setItems(results.map { it.label }.toTypedArray()) { _, i ->
                     choose(results[i])
                     if (startAfterPick) startTrip(true)
                 }.setNegativeButton("Cancel", null).show()
+            palette.styleDialog(this, dialog)
         }
         handler.postDelayed({ finish(emptyList()) }, 12_000)
         Places.search(this, query) { results -> runOnUiThread { finish(results) } }
@@ -405,8 +424,8 @@ class MainActivity : Activity() {
         navButtons.forEachIndexed { i, view ->
             val active = i == page
             view.isSelected = active
-            view.setTextColor(if (active) text else subtle)
-            view.background = if (active) glass(25, palette.color(0x467EE4DF, 0xE8B3E9DF), palette.color(0x544B7188, 0xD0B6DEEC)) else null
+            view.setTextColor(if (active) green else subtle)
+            view.background = if (active) glass(17, palette.activeSurface, palette.activeSurface) else null
         }
         when (page) {
             1 -> refreshHistory()
@@ -416,8 +435,8 @@ class MainActivity : Activity() {
 
     private fun refreshHistory() {
         historyList.removeAllViews()
-        label(historyList, "HISTORY   /   ON THIS DEVICE", 11, green, true, 4)
-        label(historyList, "Recent destinations", 31, text, true, 6)
+        label(historyList, "ON THIS DEVICE", 11, green, true, 4)
+        label(historyList, "Recent destinations", 28, text, true, 12)
         val recent = RecentStops.read(this)
         val panel = card(historyList)
         if (recent.isEmpty()) {
@@ -447,8 +466,8 @@ class MainActivity : Activity() {
         if (!force && alertHead == head) return
         alertHead = head
         alertList.removeAllViews()
-        label(alertList, "ALERTS   /   ON THIS DEVICE", 11, green, true, 4)
-        label(alertList, "Recent notifications", 31, text, true, 6)
+        label(alertList, "ON THIS DEVICE", 11, green, true, 4)
+        label(alertList, "Recent notifications", 28, text, true, 6)
         label(alertList, "Stop alarms generated by this app.", 14, subtle, false, 11)
         if (recent.isEmpty()) {
             val empty = card(alertList)
@@ -470,64 +489,21 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun makeWeatherCard(parent: LinearLayout) {
-        val hero = FrameLayout(this).apply {
-            background = glass(26, palette.color(0x805E839E, 0xF2FFFFFF), palette.color(0x70313D52, 0xD5B5DCEF))
-            clipToOutline = true
-        }
-        parent.addView(hero, LinearLayout.LayoutParams(-1, dp(188)).apply { bottomMargin = dp(12) })
-        weatherArt = GlassWeatherArt(this, palette)
-        hero.addView(weatherArt, FrameLayout.LayoutParams(-1, -1))
-        val details = LinearLayout(this).apply {
+    private fun makeGreeting(parent: LinearLayout) {
+        val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(15),dp(13),dp(12),dp(6))
+            background = palette.hero(dp(24))
+            setPadding(dp(19), dp(17), dp(19), dp(16))
         }
-        hero.addView(details, FrameLayout.LayoutParams(-1,-1).apply { rightMargin = dp(104) })
-        label(details, "DESTINATION WEATHER", 10, green, true, 4)
-        weatherTitle = label(details, "Not selected", 27, text, true, 3)
-        weatherTitle.maxLines = 1
-        weatherLine = label(details, "Pick a stop for current conditions.", 13, subtle, false, 4)
-        weatherLine.maxLines = 3
-        val credit = label(details, "Open-Meteo", 11, green, false, 0)
-        credit.contentDescription = "Weather data by Open-Meteo, license"
-        credit.setOnClickListener {
-            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://open-meteo.com/en/licence"))) }
-            catch (_: android.content.ActivityNotFoundException) { }
+        parent.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val greeting = when (hour) {
+            in 5..11 -> "Good morning!"
+            in 12..16 -> "Good afternoon!"
+            else -> "Good evening!"
         }
-    }
-
-    private fun queueWeather() {
-        val input = dest.text.toString().trim()
-        val point = selected?.takeIf { it.label == input }?.point ?: TripLogic.point(input)
-        if (point == weatherPoint) return
-        val version = ++weatherVersion
-        weatherPoint = point
-        weatherJob?.cancel(true)
-        queuedWeather?.let { handler.removeCallbacks(it) }
-        weatherArt.visual = WeatherVisual.UNKNOWN
-        if (point == null) {
-            weatherTitle.text = "Not selected"
-            weatherLine.text = "Pick a stop for current conditions."
-            return
-        }
-        weatherTitle.text = "Checking…"
-        weatherLine.text = "Current conditions at your destination."
-        queuedWeather = Runnable {
-            weatherJob = DestinationWeather.fetch(point.lat, point.lon) { report ->
-                runOnUiThread {
-                    if (isDestroyed || isFinishing || version != weatherVersion) return@runOnUiThread
-                    if (report == null) {
-                        weatherTitle.text = "Unavailable"
-                        weatherLine.text = "Weather needs internet. GPS alarms still work."
-                        return@runOnUiThread
-                    }
-                    weatherArt.visual = report.visual
-                    weatherTitle.text = report.temperatureC.roundToInt().toString() + "°C"
-                    val time = report.localTime.substringAfter('T', "").take(5)
-                    weatherLine.text = report.title + if (time.isBlank()) "  ·  Now" else "\nAs of " + time + " local"
-                }
-            }
-        }.also { handler.postDelayed(it, 650) }
+        label(hero, greeting, 27, palette.onOrange, true, 5)
+        label(hero, "Ride easy. We'll wake you near your stop.", 15, palette.onOrange, false)
     }
 
     private fun openFullScreenSettings() {
@@ -581,18 +557,12 @@ class MainActivity : Activity() {
         if (msg != null) Toast.makeText(this,msg,Toast.LENGTH_SHORT).show()
     }
 
-    private fun glow(color: Int, radius: Int) = GradientDrawable().apply {
-        gradientType = GradientDrawable.RADIAL_GRADIENT
-        gradientRadius = dp(radius).toFloat()
-        colors = intArrayOf(color, color and 0xffffff)
-    }
-
     private fun glass(radius: Int, top: Int, bottom: Int) = palette.glass(dp(radius), dp(1), top, bottom)
 
     private fun card(parent: LinearLayout): LinearLayout = LinearLayout(this).also {
         it.orientation = LinearLayout.VERTICAL
-        it.background = glass(24, palette.color(0x704F718A, 0xEDFFFFFF), palette.color(0xD028374B, 0xD6E3F1F7))
-        it.setPadding(dp(15),dp(13),dp(15),dp(12))
+        it.background = palette.panel(dp(22), dp(1))
+        it.setPadding(dp(15),dp(15),dp(15),dp(13))
         parent.addView(it,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(12) })
     }
     private fun label(parent: LinearLayout, value: String, size:Int, color:Int, bold:Boolean, margin:Int=0): TextView =
@@ -604,7 +574,7 @@ class MainActivity : Activity() {
     private fun field(parent: LinearLayout, hintText:String): EditText = EditText(this).also {
         it.hint=hintText;it.contentDescription=hintText;it.setSingleLine(true)
         it.inputType=InputType.TYPE_CLASS_TEXT;it.setTextColor(text);it.setHintTextColor(subtle)
-        it.textSize=16f;it.setPadding(dp(11),0,dp(11),0);it.background=glass(13, palette.color(0xAE14243D, 0xFFFFFFFF), palette.color(0x88101D31, 0xEEDBE9F4))
+        it.textSize=16f;it.setPadding(dp(13),0,dp(13),0);it.background=palette.input(dp(14), dp(1))
         parent.addView(it,LinearLayout.LayoutParams(-1,dp(48)).apply { bottomMargin=dp(7) })
     }
     private fun actionButton(title: String, primary: Boolean, action: () -> Unit) =
@@ -613,13 +583,14 @@ class MainActivity : Activity() {
             isAllCaps = false
             textSize = 14f
             setPadding(dp(12), 0, dp(12), 0)
-            background = if (primary) glass(17,0xFFD1FFF2.toInt(),0xFF88CCC7.toInt())
-                else glass(15, palette.color(0x69486D8A, 0xF5FFFFFF), palette.color(0xAC263A54, 0xD1CCDFF0))
-            setTextColor(if (primary) 0xFF10243C.toInt() else this@MainActivity.text)
+            backgroundTintList = null
+            background = palette.button(dp(15), dp(1), primary)
+            setTextColor(palette.buttonText(primary))
+            setTypeface(null, Typeface.BOLD)
             setOnClickListener { action() }
         }
     private fun button(parent: LinearLayout,title: String,primary: Boolean,action: () -> Unit): Button =
         actionButton(title, primary, action).also {
-            parent.addView(it,LinearLayout.LayoutParams(-1,dp(47)).apply { bottomMargin = dp(5) })
+            parent.addView(it,LinearLayout.LayoutParams(-1,dp(48)).apply { bottomMargin = dp(5) })
         }
 }

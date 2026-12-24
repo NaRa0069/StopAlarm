@@ -48,7 +48,13 @@ object TripNotice {
             .setStyle(Notification.BigTextStyle().bigText(detail)).setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(publicAlert)
             .setContentIntent(if (preview) open(c) else screen).setAutoCancel(preview)
-        if (!preview) builder.setFullScreenIntent(screen, true).setOngoing(true)
+        if (!preview) {
+            val silence = PendingIntent.getService(c, 8,
+                Intent(c, TripService::class.java).setAction(TripService.ACTION_SILENCE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            builder.setFullScreenIntent(screen, true).setOngoing(true)
+                .addAction(Notification.Action.Builder(null, "Silence alarm", silence).build())
+        }
         manager(c).notify(id, builder.build())
         if (preview && !TripService.status.ringing) vibrate(c, false)
     }
@@ -59,15 +65,18 @@ object TripNotice {
         else c.getSystemService(Vibrator::class.java)
 
     @Suppress("DEPRECATION")
-    fun vibrate(c: Context, repeat: Boolean) {
+    fun vibrate(c: Context, repeat: Boolean): Boolean {
         val device = vibrator(c)
-        if (!device.hasVibrator()) return
+        if (!device.hasVibrator()) return false
         val effect = VibrationEffect.createWaveform(longArrayOf(0, 650, 350, 650, 350), if (repeat) 0 else -1)
         if (Build.VERSION.SDK_INT >= 33) {
             device.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
         } else {
             device.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
         }
+        // This confirms the request, not physical vibration (DND and system
+        // settings can still suppress it).
+        return true
     }
 }
 
@@ -94,11 +103,47 @@ class TripService : Service(), LocationListener {
     private var endedDetail = "Trip stopped. Location tracking is off."
     private var tracking = false
     private var ringing = false
+    private var vibrationRequested = false
+    private var tripWakeLock: PowerManager.WakeLock? = null
+    private var wakeLockAt = 0L
+
+    // Keep the CPU, not the display, awake during a user-started trip while alerts
+    // are still due. A renewable timeout protects against a leaked lock. Android
+    // Doze and OEM battery restrictions still apply unless the user allows access.
+    private fun maintainTripWakeLock() {
+        if (!tracking || (alarm.allSent && !ringing)) {
+            releaseTripWakeLock()
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val lock = tripWakeLock ?: getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StopAlarm:activeTrip").apply {
+                setReferenceCounted(false)
+                tripWakeLock = this
+            }
+        // With a non-reference-counted lock, acquire renews its timeout.
+        if (!lock.isHeld || now - wakeLockAt >= 5 * 60_000L) {
+            lock.acquire(10 * 60_000L)
+            wakeLockAt = now
+        }
+    }
+
+    private fun releaseTripWakeLock() {
+        tripWakeLock?.let { if (it.isHeld) it.release() }
+        tripWakeLock = null
+        wakeLockAt = 0L
+    }
 
     private val tick = object : Runnable {
         override fun run() {
             if (!tracking) return
+            maintainTripWakeLock()
             val now = SystemClock.elapsedRealtime()
+            if (ringing) {
+                // A weak or missing GPS fix must not hide an active alarm.
+                handler.postDelayed(this, 3000)
+                return
+            }
             if (lastGood != 0L && now - lastGood > 16_000) {
                 update("GPS signal is weak or lost. Waiting for a fresh fix.")
             } else if (lastGood == 0L && now - began > 20_000) {
@@ -118,6 +163,35 @@ class TripService : Service(), LocationListener {
     private fun savedDouble(key: String) = Double.fromBits(tripPrefs().getLong(key, Double.NaN.toBits()))
     private fun savedNumbers(key: String): Set<Int> = tripPrefs().getString(key, "").orEmpty().split(",").mapNotNull { it.toIntOrNull() }.toSet()
     private fun saveAlarmState() = tripPrefs().edit().putString("sent", alarm.sentRadii().joinToString(",")).putString("pending", alarm.pendingRadii().joinToString(",")).commit()
+
+    // Keep an unacknowledged alarm across an OS process restart.
+    private fun saveRinging(detail: String, remaining: Int, radii: List<Int>) = tripPrefs().edit()
+        .putBoolean("ringing", true).putString("ringingDetail", detail)
+        .putInt("ringingRemaining", remaining)
+        .putString("ringingRadii", radii.joinToString(",")).commit()
+
+    private fun clearRinging() = tripPrefs().edit().remove("ringing")
+        .remove("ringingDetail").remove("ringingRemaining").remove("ringingRadii").commit()
+
+    private fun resumeRinging() {
+        if (!tripPrefs().getBoolean("ringing", false)) return
+        val detail = tripPrefs().getString("ringingDetail", "Your stop is near.").orEmpty()
+        val remaining = tripPrefs().getInt("ringingRemaining", -1).takeIf { it >= 0 }
+        ringing = true
+        update("Stop alarm active. Tap Silence alarm to stop vibration.", remaining)
+        // Repost the alarm, since the previous process may have died while ringing.
+        var posted = false
+        try {
+            TripNotice.alert(this, "Your stop is close", detail)
+            posted = TripNotice.alertsUsable(this)
+        } catch (_: RuntimeException) {}
+        try { vibrationRequested = TripNotice.vibrate(this, true) } catch (_: RuntimeException) {}
+        if (posted || vibrationRequested) {
+            alarm.markSent(alarm.pendingRadii().intersect(savedNumbers("ringingRadii")).toList())
+            saveAlarmState()
+        }
+        maintainTripWakeLock()
+    }
     private fun saveTrip(lat: Double, lon: Double, startLat: Double, startLon: Double, name: String, historyName: String, distances: IntArray) = tripPrefs().edit().clear().putBoolean("active", true).putLong("lat", lat.toBits()).putLong("lon", lon.toBits()).putLong("startLat", startLat.toBits()).putLong("startLon", startLon.toBits()).putString("name", name).putString("historyLabel", historyName).putString("distances", distances.joinToString(",")).commit()
     private fun restoreTripIntent(): Intent? = if (!tripPrefs().getBoolean("active", false)) null else Intent(this, TripService::class.java).putExtra("lat", savedDouble("lat")).putExtra("lon", savedDouble("lon")).putExtra("startLat", savedDouble("startLat")).putExtra("startLon", savedDouble("startLon")).putExtra("name", tripPrefs().getString("name", "Destination")).putExtra("historyLabel", tripPrefs().getString("historyLabel", "Destination")).putExtra("distances", savedNumbers("distances").toIntArray())
 
@@ -126,8 +200,14 @@ class TripService : Service(), LocationListener {
         if (incoming?.action == ACTION_SILENCE && tracking) { silenceAlarm(); return START_STICKY }
         if (tracking) return START_STICKY
         val recovering = incoming == null || incoming.action == ACTION_SILENCE
+        // A user may acknowledge the notification after the process died but
+        // before the persisted threshold was marked sent. Preserve that choice.
+        val acknowledged = if (incoming?.action == ACTION_SILENCE) savedNumbers("ringingRadii") else emptySet()
         if (incoming?.action == ACTION_SILENCE) silenceAlarm()
-        val intent = if (recovering) restoreTripIntent() ?: return START_NOT_STICKY else incoming
+        val intent = if (recovering) restoreTripIntent() ?: run {
+            stopSelf()
+            return START_NOT_STICKY
+        } else incoming
         val lat = intent?.getDoubleExtra("lat", Double.NaN) ?: Double.NaN
         val lon = intent?.getDoubleExtra("lon", Double.NaN) ?: Double.NaN
         if (lat !in -90.0..90.0 || lon !in -180.0..180.0) {
@@ -146,13 +226,23 @@ class TripService : Service(), LocationListener {
         val starting = "Finding your GPS location."
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) { finishTrip("Could not start location tracking. Check precise location permission and GPS, then retry."); return START_NOT_STICKY }
         try {
-            if (recovering) alarm.restore(savedNumbers("sent"), savedNumbers("pending")) else saveTrip(lat, lon, startLat, startLon, name, historyName, distances)
+            if (recovering) {
+                alarm.restore(savedNumbers("sent"), savedNumbers("pending"))
+                if (acknowledged.isNotEmpty()) {
+                    alarm.markSent(alarm.pendingRadii().intersect(acknowledged).toList())
+                    saveAlarmState()
+                }
+            } else saveTrip(lat, lon, startLat, startLon, name, historyName, distances)
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(TripNotice.TRIP_ID, ongoing(starting), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
             } else startForeground(TripNotice.TRIP_ID, ongoing(starting))
             tracking = true
             status = Status(true, name, starting)
+            // A location service is not by itself a promise to keep the CPU awake.
+            // Hold the lock before requesting fixes, including when the display is off.
+            maintainTripWakeLock()
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 0f, this, Looper.getMainLooper())
+            if (recovering && incoming?.action != ACTION_SILENCE) resumeRinging()
             handler.post(tick)
             RecentStops.remember(this, Destination(historyName, target))
         } catch (e: RuntimeException) {
@@ -169,7 +259,7 @@ class TripService : Service(), LocationListener {
         val reached = alarm.accept(if (l.hasAccuracy()) fix else fix.copy(accuracyM = Float.NaN), now)
         if (!l.hasAccuracy() || !l.accuracy.isFinite() || l.accuracy <= 0 || l.accuracy > 65 ||
             now - fix.timeMs !in 0..12_000) {
-            if (lastGood == 0L || now - lastGood > 12_000) update("Waiting for a more accurate GPS fix.")
+            if (!ringing && (lastGood == 0L || now - lastGood > 12_000)) update("Waiting for a more accurate GPS fix.")
             return
         }
         lastGood = now
@@ -187,22 +277,34 @@ class TripService : Service(), LocationListener {
         try { update(info, m, l.accuracy.roundToInt(), traveled) } catch (_: RuntimeException) {}
         if (reached.isNotEmpty()) {
             val thresholds = reached.joinToString(", ", transform = ::formatMeters)
+            val description = "About " + formatMeters(m) + " from " + name + ". Alert distance: " + thresholds + "."
+            // Save the intention before notifying so an interrupted delivery can
+            // resume after process death.
+            saveRinging(description, m, reached)
+            maintainTripWakeLock()
+            var posted = false
             try {
-                val description = "About " + formatMeters(m) + " from " + name + ". Alert distance: " + thresholds + "."
                 TripNotice.alert(this, "Your stop is close", description)
-                RecentAlerts.remember(this, "Your stop is close", description)
-                if (newAlarm) TripNotice.vibrate(this, true)
+                posted = TripNotice.alertsUsable(this)
+            } catch (_: RuntimeException) {}
+            // Independently try vibration even if notification posting failed.
+            try {
+                if (!vibrationRequested) vibrationRequested = TripNotice.vibrate(this, true)
+            } catch (_: RuntimeException) {}
+            if (posted || vibrationRequested) {
                 alarm.markSent(reached)
                 saveAlarmState()
-            } catch (_: RuntimeException) {
+                try { RecentAlerts.remember(this, "Your stop is close", description) } catch (_: RuntimeException) {}
+            } else {
+                // Leave reached thresholds pending. Reattempt on the next fresh fix.
                 if (newAlarm) silenceAlarm()
                 try { update("Alert failed; retrying on next GPS fix.", m, l.accuracy.roundToInt(), traveled) } catch (_: RuntimeException) {}
             }
         }
     }
 
-    override fun onProviderDisabled(provider: String) { if (tracking) update("GPS has been turned off. Alerts are paused.") }
-    override fun onProviderEnabled(provider: String) { if (tracking) update("GPS enabled. Waiting for a fresh fix.") }
+    override fun onProviderDisabled(provider: String) { if (tracking && !ringing) update("GPS has been turned off. Alerts are paused.") }
+    override fun onProviderEnabled(provider: String) { if (tracking && !ringing) update("GPS enabled. Waiting for a fresh fix.") }
     @Deprecated("Legacy provider callback")
     override fun onStatusChanged(provider: String?, state: Int, extras: Bundle?) {}
 
@@ -228,26 +330,34 @@ class TripService : Service(), LocationListener {
             .build()
     }
     private val TRIP_ID_SAFE get() = TripNotice.TRIP_ID
-    private fun silenceAlarm() {
+    private fun silenceAlarm(persist: Boolean = true) {
         ringing = false
-        TripNotice.vibrator(this).cancel()
+        vibrationRequested = false
+        if (persist) clearRinging()
+        try { TripNotice.vibrator(this).cancel() } catch (_: RuntimeException) {}
         TripNotice.manager(this).cancel(TripNotice.APPROACH_ID)
         if (tracking) {
             val s = status
             update(if (alarm.allSent) "All selected alerts sent. Stop tracking when you get off." else
                 "Alarm silenced. Watching for the next selected distance.", s.remaining, s.accuracy, s.fromStart)
+            maintainTripWakeLock()
         }
     }
     private fun finishTrip(detail: String) {
         tripPrefs().edit().clear().commit()
         endedDetail = detail
         status = Status(detail = detail)
+        tracking = false
+        releaseTripWakeLock()
         stopSelf()
     }
     override fun onDestroy() {
         tracking = false
-        silenceAlarm()
+        // An OS-driven destruction must not erase an unacknowledged alert. Explicit
+        // stop/end already clears the persisted trip before stopping the service.
+        silenceAlarm(persist = false)
         handler.removeCallbacks(tick)
+        releaseTripWakeLock()
         try { lm.removeUpdates(this) } catch (_: Exception) {}
         stopForeground(STOP_FOREGROUND_REMOVE)
         status = Status(detail = endedDetail)

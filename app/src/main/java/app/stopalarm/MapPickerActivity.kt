@@ -83,10 +83,11 @@ class MapPickerActivity : Activity() {
             text = title
             isAllCaps = false
             setTextColor(palette.text)
-            background = palette.glass(dp(16), dp(1), palette.color(0x5B7896B4, 0xF5FFFFFF), palette.color(0xAE273951, 0xD1CCDFF0))
+            backgroundTintList = null
+            background = palette.button(dp(15), dp(1), false)
             setOnClickListener { click() }
         }
-        val nav = LinearLayout(this)
+        val nav = LinearLayout(this).apply { setPadding(dp(12), dp(8), dp(12), dp(4)) }
         nav.addView(action("Back") { finish() }, LinearLayout.LayoutParams(0, -2, 1f))
         nav.addView(action("Find a town") { findTown() }, LinearLayout.LayoutParams(0, -2, 2f))
         nav.addView(action("Reload map") { loadStyle() }, LinearLayout.LayoutParams(0, -2, 2f))
@@ -115,8 +116,9 @@ class MapPickerActivity : Activity() {
         root.addView(credit)
         confirm = action("Confirm stop") { confirmPoint() }.apply {
             isEnabled = false
-            setTextColor(Color.WHITE)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(14, 104, 77))
+            setTextColor(palette.buttonText(true))
+            backgroundTintList = null
+            background = palette.button(dp(17), dp(1), true)
         }
         root.addView(confirm, LinearLayout.LayoutParams(-1, -2).apply {
             setMargins(dp(12), 0, dp(12), dp(6))
@@ -194,10 +196,11 @@ class MapPickerActivity : Activity() {
     }
 
     private fun findTown() {
-        val input = EditText(this).apply { hint = "Town or stop name"; setSingleLine(true) }
-        AlertDialog.Builder(this).setTitle("Find a town").setView(input)
+        val input = EditText(this).apply { hint = "Town or stop name"; setSingleLine(true); setTextColor(palette.text); setHintTextColor(palette.subtle); setPadding(dp(14), dp(10), dp(14), dp(10)); background = palette.input(dp(14), dp(1)) }
+        val dialog = AlertDialog.Builder(this).setTitle("Find a town").setView(input)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Search") { _, _ -> lookup(input.text.toString().trim()) }.show()
+        palette.styleDialog(this, dialog)
     }
 
     private fun lookup(query: String) {
@@ -212,12 +215,13 @@ class MapPickerActivity : Activity() {
                 return
             }
             if (ready) showPoint()
-            AlertDialog.Builder(this).setTitle("Choose a place")
+            val dialog = AlertDialog.Builder(this).setTitle("Choose a place")
                 .setItems(results.map { it.label }.toTypedArray()) { _, i ->
                     anchor = results[i]
                     val p = results[i].point
                     map?.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(p.lat, p.lon), 16.0))
                 }.setNegativeButton("Cancel", null).show()
+            palette.styleDialog(this, dialog)
         }
         handler.postDelayed({ finishSearch(emptyList()) }, 12_000)
         Places.search(this, query) { results -> runOnUiThread { finishSearch(results) } }
@@ -243,7 +247,7 @@ class MapPickerActivity : Activity() {
             paint.color = Color.WHITE
             c.drawPath(outline, paint)
             paint.style = Paint.Style.FILL
-            paint.color = Color.rgb(14, 104, 77)
+            paint.color = palette.orange
             c.drawPath(outline, paint)
             paint.color = Color.WHITE
             c.drawCircle(x, y - r * 1.9f, r * .36f, paint)
